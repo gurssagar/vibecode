@@ -1,0 +1,296 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; connect-src 'self' ws://localhost:3000 wss://localhost:3000">
+  <title>DevLink Agent</title>
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@xterm/xterm@5.5.0/css/xterm.css">
+  <style>
+    * {
+      margin: 0;
+      padding: 0;
+      box-sizing: border-box;
+    }
+    body {
+      background: #1a1a2e;
+      color: #eee;
+      font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+      height: 100vh;
+      display: flex;
+      flex-direction: column;
+    }
+    .header {
+      background: #16213e;
+      padding: 12px 20px;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      border-bottom: 1px solid #0f3460;
+    }
+    .header h1 {
+      font-size: 18px;
+      color: #00d9ff;
+    }
+    .status {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+    }
+    .status-dot {
+      width: 10px;
+      height: 10px;
+      border-radius: 50%;
+      background: #ef4444;
+    }
+    .status-dot.connected {
+      background: #10b981;
+    }
+    .status-text {
+      font-size: 14px;
+      color: #aaa;
+    }
+    .main {
+      flex: 1;
+      display: flex;
+      flex-direction: column;
+      padding: 20px;
+      gap: 20px;
+    }
+    .connect-panel {
+      background: #16213e;
+      padding: 20px;
+      border-radius: 8px;
+    }
+    .connect-panel h2 {
+      font-size: 16px;
+      margin-bottom: 15px;
+      color: #00d9ff;
+    }
+    .form-group {
+      margin-bottom: 15px;
+    }
+    .form-group label {
+      display: block;
+      font-size: 14px;
+      margin-bottom: 5px;
+      color: #aaa;
+    }
+    .form-group input {
+      width: 100%;
+      padding: 10px;
+      background: #0f3460;
+      border: 1px solid #0f3460;
+      border-radius: 4px;
+      color: #eee;
+      font-size: 14px;
+    }
+    .form-group input:focus {
+      outline: none;
+      border-color: #00d9ff;
+    }
+    .btn {
+      padding: 10px 20px;
+      background: #00d9ff;
+      color: #1a1a2e;
+      border: none;
+      border-radius: 4px;
+      font-size: 14px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    .btn:hover {
+      background: #00b8d4;
+    }
+    .btn:disabled {
+      background: #555;
+      cursor: not-allowed;
+    }
+    .terminal-container {
+      flex: 1;
+      background: #0a0a0a;
+      border-radius: 8px;
+      padding: 10px;
+      display: none;
+    }
+    .terminal-container.active {
+      display: block;
+    }
+    #terminal {
+      height: 100%;
+    }
+    .device-info {
+      background: #16213e;
+      padding: 15px;
+      border-radius: 8px;
+      font-size: 14px;
+    }
+    .device-info span {
+      color: #00d9ff;
+      font-family: monospace;
+    }
+  </style>
+</head>
+<body>
+  <div class="header">
+    <h1>🔗 DevLink Agent</h1>
+    <div class="status">
+      <div class="status-dot" id="statusDot"></div>
+      <span class="status-text" id="statusText">Disconnected</span>
+    </div>
+  </div>
+
+  <div class="main">
+    <div class="device-info">
+      Device ID: <span id="deviceId">Loading...</span>
+    </div>
+
+    <div class="connect-panel" id="connectPanel">
+      <h2>Connect to Relay Server</h2>
+      <div class="form-group">
+        <label>Relay Server URL</label>
+        <input type="text" id="relayUrl" value="ws://localhost:3000/ws">
+      </div>
+      <div class="form-group">
+        <label>Authentication Token (JWT)</label>
+        <input type="text" id="authToken" placeholder="Enter your JWT token">
+      </div>
+      <button class="btn" id="connectBtn" onclick="connect()">Connect</button>
+    </div>
+
+    <div class="terminal-container" id="terminalContainer">
+      <div id="terminal"></div>
+    </div>
+  </div>
+
+  <script src="https://cdn.jsdelivr.net/npm/@xterm/xterm@5.5.0/lib/xterm.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/@xterm/addon-fit@0.10.0/lib/addon-fit.min.js"></script>
+  <script>
+    let terminal;
+    let fitAddon;
+
+    // Initialize terminal
+    async function initTerminal() {
+      terminal = new Terminal({
+        cursorBlink: true,
+        fontSize: 14,
+        fontFamily: 'Menlo, Monaco, "Courier New", monospace',
+        theme: {
+          background: '#0a0a0a',
+          foreground: '#eee',
+          cursor: '#00d9ff',
+        },
+      });
+      
+      fitAddon = new FitAddon.FitAddon();
+      terminal.loadAddon(fitAddon);
+      terminal.open(document.getElementById('terminal'));
+      fitAddon.fit();
+
+      // Handle terminal input
+      terminal.onData((data) => {
+        if (window.electronAPI) {
+          window.electronAPI.writeTerminal(data);
+        }
+      });
+
+      // Handle resize
+      terminal.onResize(({ cols, rows }) => {
+        if (window.electronAPI) {
+          window.electronAPI.resizeTerminal(cols, rows);
+        }
+      });
+
+      // Receive data from main process
+      if (window.electronAPI) {
+        window.electronAPI.onTerminalData((data) => {
+          terminal.write(data);
+        });
+
+        window.electronAPI.onTerminalExit((code) => {
+          terminal.write(`\r\n\r\n[Process exited with code ${code}]\r\n`);
+        });
+      }
+    }
+
+    async function connect() {
+      const token = document.getElementById('authToken').value;
+      const relayUrl = document.getElementById('relayUrl').value;
+      
+      if (!token) {
+        alert('Please enter your authentication token');
+        return;
+      }
+
+      const btn = document.getElementById('connectBtn');
+      btn.disabled = true;
+      btn.textContent = 'Connecting...';
+
+      try {
+        // Connect to relay
+        if (window.electronAPI) {
+          await window.electronAPI.connectRelay(token);
+          
+          // Start terminal
+          await window.electronAPI.startTerminal();
+          
+          // Show terminal
+          document.getElementById('terminalContainer').classList.add('active');
+          document.getElementById('connectPanel').style.display = 'none';
+          
+          // Fit terminal
+          setTimeout(() => {
+            fitAddon.fit();
+            terminal.focus();
+          }, 100);
+        }
+      } catch (error) {
+        alert('Failed to connect: ' + error);
+        btn.disabled = false;
+        btn.textContent = 'Connect';
+      }
+    }
+
+    // Load device ID
+    async function loadDeviceId() {
+      if (window.electronAPI) {
+        const id = await window.electronAPI.getDeviceId();
+        document.getElementById('deviceId').textContent = id;
+      } else {
+        // Demo mode
+        document.getElementById('deviceId').textContent = 'demo-device-123';
+      }
+    }
+
+    // Listen for relay status
+    if (window.electronAPI) {
+      window.electronAPI.onRelayConnected(() => {
+        document.getElementById('statusDot').classList.add('connected');
+        document.getElementById('statusText').textContent = 'Connected';
+      });
+
+      window.electronAPI.onRelayDisconnected(() => {
+        document.getElementById('statusDot').classList.remove('connected');
+        document.getElementById('statusText').textContent = 'Disconnected';
+      });
+
+      window.electronAPI.onRelayError((error) => {
+        alert('Relay error: ' + error);
+      });
+    }
+
+    // Initialize
+    window.addEventListener('load', () => {
+      loadDeviceId();
+      initTerminal();
+    });
+
+    // Handle resize
+    window.addEventListener('resize', () => {
+      if (fitAddon) {
+        fitAddon.fit();
+      }
+    });
+  </script>
+</body>
+</html>

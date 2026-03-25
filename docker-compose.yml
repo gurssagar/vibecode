@@ -1,0 +1,78 @@
+version: '3.8'
+
+services:
+  # PostgreSQL Database
+  postgres:
+    image: postgres:15-alpine
+    container_name: devlink-postgres
+    environment:
+      POSTGRES_USER: devlink
+      POSTGRES_PASSWORD: devlink
+      POSTGRES_DB: devlink
+    ports:
+      - "5432:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U devlink"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  # Redis for sessions
+  redis:
+    image: redis:7-alpine
+    container_name: devlink-redis
+    ports:
+      - "6379:6379"
+    volumes:
+      - redis_data:/data
+    command: redis-server --appendonly yes
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  # Relay Server
+  relay-server:
+    build:
+      context: ./apps/relay-server
+      dockerfile: Dockerfile
+    container_name: devlink-relay
+    environment:
+      NODE_ENV: development
+      PORT: 3000
+      DATABASE_URL: postgresql://devlink:devlink@postgres:5432/devlink
+      REDIS_URL: redis://redis:6379
+      JWT_SECRET: devlink-secret-change-in-production
+      LOG_LEVEL: debug
+    ports:
+      - "3000:3000"
+      - "3001:3001" # WebSocket
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    volumes:
+      - ./apps/relay-server:/app
+      - /app/node_modules
+
+  # Caddy Reverse Proxy (for HTTPS in production)
+  caddy:
+    image: caddy:2-alpine
+    container_name: devlink-caddy
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./infra/docker/Caddyfile:/etc/caddy/Caddyfile
+      - caddy_data:/data
+    depends_on:
+      - relay-server
+
+volumes:
+  postgres_data:
+  redis_data:
+  caddy_data:
